@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The C ABI this binding links against lives in the marsdb repo;
+      # build it from source at main. Breakage here is the cross-repo
+      # ABI-drift signal — a red run means marsdb's C ABI moved and this
+      # binding (or the vendored include/marsdb.h) needs to catch up.
+      - uses: actions/checkout@v7
+        with:
+          repository: knoguchi/marsdb
+          path: marsdb
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: marsdb
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          # The root module has zero external dependencies (stdlib + cgo
+          # only) -- no go.sum ever exists to key module caching against,
+          # which otherwise prints a noisy "Restore cache failed" warning.
+          cache: false
+      # The arrow cargo feature builds a superset of the C ABI; the
+      # plain marsdb-go tests link against it fine.
+      - name: Build marsdb-capi with Arrow
+        working-directory: marsdb
+        run: cargo build -p marsdb-capi --features arrow --verbose
+      - name: Vendored header drift check
+        run: cmp include/marsdb.h marsdb/marsdb-capi/marsdb.h
+      - name: Test root module
+        env:
+          CGO_LDFLAGS: -L${{ github.workspace }}/marsdb/target/debug
+          LD_LIBRARY_PATH: ${{ github.workspace }}/marsdb/target/debug
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Test arrow module
+        working-directory: arrow
+        env:
+          CGO_LDFLAGS: -L${{ github.workspace }}/marsdb/target/debug
+          LD_LIBRARY_PATH: ${{ github.workspace }}/marsdb/target/debug
+        run: |
+          go vet ./...
+          go test ./...
